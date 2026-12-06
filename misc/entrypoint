@@ -61,8 +61,10 @@ else
 fi
 
 # Run Harbormaster once before starting cron, because cron waits until it's time before
-# it actually runs anything, which is bad UX.
-run-harbormaster
+# it actually runs anything, which is bad UX. A failure here must not stop the container:
+# with a restart policy, a forge outage would turn into a restart loop. Cron retries on
+# schedule, the same as for any later failed run.
+run-harbormaster || echo "The first Harbormaster run failed, it will be retried on schedule."
 
 if command -v webhook >/dev/null 2>&1; then
     # The hook configuration in /hooks.json reads its secret from this variable and

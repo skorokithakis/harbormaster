@@ -8,50 +8,98 @@ The Docker container method is preferable, as it's much easier to get started wi
 Docker container
 ----------------
 
-You can run Harbormaster by using just Docker. You need to follow a few steps to set up
-your configuration and SSH:
+The easiest way to install Harbormaster is to let an LLM agent do it. Tell your agent:
 
-* Add your `harbormaster.yml` config (plus associated env/secrets files) to a git
-  repository, and check it out somewhere on the host. That is your "config" directory.
-* If you're going to be using SSH to pull the above repository, as well as any
-  app repositories (mentioned in the above `harbormaster.yml`), copy the private SSH key
-  into the config directory, and name it `ssh_private_key`.
-* Create a directory for Harbormaster to put all the apps' volumes/data into. That is
-  your Harbormaster working directory.
-* Run the Harbormaster image:
+> Read https://harbormaster.readthedocs.io/en/latest/llms.txt and install Harbormaster
+> on this server.
+
+That page has the same steps as below, written for an agent.
+
+To do it by hand, you need a "config" directory and a "working" directory:
+
+* Add your `harbormaster.yml` config (plus associated env/secrets files) to a private git
+  repository. That repository also holds the `compose.yaml` below that runs Harbormaster
+  itself. Add `ssh_private_key` and `.env` to its `.gitignore`.
+* On the server, generate an SSH key without a passphrase, and add the public key to the
+  repository as a read-only deploy key:
 ```bash
-docker run -d \
-    --restart unless-stopped \
-    -v /var/run/docker.sock:/var/run/docker.sock \
-    -v <the path to your config directory>:/config \
-    -v <the path to your Harbormaster working directory>:/main \
-    stavros/harbormaster
+sudo mkdir -p /srv/harbormaster/main
+sudo chown "$USER" /srv/harbormaster
+ssh-keygen -t ed25519 -N "" -f /srv/harbormaster/ssh_private_key
+cat /srv/harbormaster/ssh_private_key.pub
+```
+* Clone the repository on the server with that key and its SSH URL (the container has
+  no HTTPS credentials, so a private HTTPS remote makes its `git pull` fail), then move
+  the key into the checkout. The checkout is your config directory. Harbormaster uses
+  this one key for every git operation: pulling the config repository and cloning every
+  private app.
+```bash
+GIT_SSH_COMMAND="ssh -i /srv/harbormaster/ssh_private_key" \
+    git clone git@github.com:someuser/harbormaster-config.git /srv/harbormaster/config \
+    && mv /srv/harbormaster/ssh_private_key /srv/harbormaster/config/
+chmod 600 /srv/harbormaster/config/ssh_private_key
+```
+* `/srv/harbormaster/main` is where Harbormaster puts all the apps' volumes/data. That is
+  your Harbormaster working directory. Its path on the host must not also exist inside
+  the container, so do not use `/main` or `/config`.
+* Run Harbormaster with this `compose.yaml`, from the config directory, with
+  `docker compose up -d`:
+
+```yaml
+services:
+  harbormaster:
+    image: stavros/harbormaster
+    restart: unless-stopped
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - .:/config
+      - ../main:/main
 ```
 
-Harbormaster will now run every five minutes, pull your config repository (from whatever
-remote the repo has as its `origin`), and run the apps in the config.
+Harbormaster will now run once, then every ten minutes. Each run pulls your config
+repository (from the upstream of the checked-out branch), and runs the apps in the
+config. If the pull fails, the run fails and no app is touched. If the config directory
+is not a git checkout, or its branch has no upstream, it is not pulled.
+
+On GitHub, a deploy key can be added to only one repository. If your apps are also in
+private GitHub repositories, add the public key to a dedicated machine user account that
+can read all of them, instead of using deploy keys. Private app URLs in
+`harbormaster.yml` must use SSH too (`git@github.com:someuser/myapp.git`).
+
+Harbormaster does not update its own container. To pick up a change to `compose.yaml`,
+wait until a run has pulled it into the config directory, then run
+`docker compose up -d` there. For a new release, run
+`docker compose pull && docker compose up -d`.
 
 If you want to run it immediately at some point, you can use the following command:
 
 ```bash
-$ docker exec -i -t <container id> /usr/bin/run-harbormaster
+$ docker compose exec harbormaster run-harbormaster
 ```
 
 Alternatively you can use `stavros/harbormaster:webhook`, which is the same image plus
 [webhook](https://github.com/adnanh/webhook), so you can trigger a run over HTTP (for
 example from a GitHub, Gitea or Forgejo webhook). To use it, you must publish webhook's
-port and set a secret:
+port and set a secret. Change the service in `compose.yaml` to:
 
-```bash
-docker run -d \
-    --restart unless-stopped \
-    -v /var/run/docker.sock:/var/run/docker.sock \
-    -v <the path to your config directory>:/config \
-    -v <the path to your Harbormaster working directory>:/main \
-    -p 9000:9000 \
-    -e HARBORMASTER_WEBHOOK_SECRET=<a secret you generate> \
-    stavros/harbormaster:webhook
+```yaml
+services:
+  harbormaster:
+    image: stavros/harbormaster:webhook
+    restart: unless-stopped
+    ports:
+      - 9000:9000
+    environment:
+      HARBORMASTER_WEBHOOK_SECRET: ${HARBORMASTER_WEBHOOK_SECRET}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - .:/config
+      - ../main:/main
 ```
+
+and put `HARBORMASTER_WEBHOOK_SECRET=<a secret you generate>` in a `.env` file next to
+`compose.yaml` on the server, so the secret is not committed. The port speaks plain
+HTTP, so if it must be reachable from the internet, put it behind an HTTPS reverse proxy.
 
 If `HARBORMASTER_WEBHOOK_SECRET` is unset or empty, the image deliberately refuses to
 start webhook (it logs why and just runs its scheduled updates), so webhook-triggered

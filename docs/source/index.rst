@@ -18,10 +18,10 @@ Harbormaster is a small container orchestrator that lets you run multiple Docker
 applications on a single host, with automatic deploys/restarts, simply by pushing to a
 git repo.
 
-If you want an LLM to set up your Harbormaster app for you, point it at
+If you want an LLM to install Harbormaster or set up your app for you, point it at
 https://harbormaster.readthedocs.io/en/latest/llms.txt. That file is a single-page
-guide to everything an agent needs to write your configuration and convert your
-Compose app.
+guide to everything an agent needs to install Harbormaster, write your configuration
+and convert your Compose app.
 
 
 Running your first app
