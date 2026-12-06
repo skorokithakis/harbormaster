@@ -28,10 +28,11 @@ sudo chown "$USER" /srv/harbormaster
 ssh-keygen -t ed25519 -N "" -f /srv/harbormaster/ssh_private_key
 cat /srv/harbormaster/ssh_private_key.pub
 ```
-* Clone the repository on the server with that key and its SSH URL (not HTTPS, or the
-  container's `git pull` fails), then move the key into the checkout. The checkout is
-  your config directory. Harbormaster uses this one key for every git operation: pulling
-  the config repository and cloning every private app.
+* Clone the repository on the server with that key and its SSH URL (the container has
+  no HTTPS credentials, so a private HTTPS remote makes its `git pull` fail), then move
+  the key into the checkout. The checkout is your config directory. Harbormaster uses
+  this one key for every git operation: pulling the config repository and cloning every
+  private app.
 ```bash
 GIT_SSH_COMMAND="ssh -i /srv/harbormaster/ssh_private_key" \
     git clone git@github.com:someuser/harbormaster-config.git /srv/harbormaster/config \
@@ -56,8 +57,9 @@ services:
 ```
 
 Harbormaster will now run once, then every ten minutes. Each run pulls your config
-repository (from whatever remote the repo has as its `origin`), and runs the apps in the
-config. If the pull fails, the run logs the error and goes on with the old config.
+repository (from the upstream of the checked-out branch), and runs the apps in the
+config. If the pull fails, the run fails and no app is touched. If the config directory
+is not a git checkout, or its branch has no upstream, it is not pulled.
 
 On GitHub, a deploy key can be added to only one repository. If your apps are also in
 private GitHub repositories, add the public key to a dedicated machine user account that

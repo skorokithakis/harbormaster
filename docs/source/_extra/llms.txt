@@ -88,8 +88,9 @@ checking is off.
    chmod 600 /srv/harbormaster/config/ssh_private_key
    ```
 
-   Do not clone over HTTPS. The container pulls from `origin` and ignores a failed pull,
-   so with an HTTPS remote the config silently stops updating.
+   Do not clone over HTTPS. The container pulls from the branch's upstream with the key,
+   and has no HTTPS credentials, so with an HTTPS remote to a private repository every
+   pull, and so every run, fails.
 
 4. Start it:
 
@@ -101,8 +102,9 @@ checking is off.
 
    It runs once at start, then every 10 minutes. To run it now:
    `docker compose exec harbormaster run-harbormaster`. Each run pulls the config
-   repository first. A failed pull is only logged, and the run goes on with the old
-   config, so check the logs after the first push.
+   repository first. If the pull fails, the run fails and no app is touched, so check
+   the logs after the first push. A `/config` that is not a git checkout, or whose
+   branch has no upstream, is not pulled.
 
 From then on, the user changes the deployment by pushing to the config repository.
 

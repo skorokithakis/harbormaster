@@ -7,5 +7,16 @@ set -euox pipefail
 source /root/project_env.sh || true
 
 cd /config/
-/usr/bin/git pull || true
+# A failed pull used to be ignored, so a config repository that could not be pulled (an
+# HTTPS remote to a private repository, a missing key, a revoked deploy key) left
+# Harbormaster running the old config with nothing but a git message in the logs. Now the
+# run fails instead. A /config that is not a git checkout, or has no upstream branch, is
+# still allowed and not pulled, so a plain local directory keeps working, as in the
+# quick start. We check the branch's upstream configuration rather than resolving
+# @{upstream}, because the latter also fails when only the remote-tracking ref is
+# missing, which a pull would repair.
+BRANCH=$(/usr/bin/git branch --show-current 2>/dev/null || true)
+if [ -n "$BRANCH" ] && /usr/bin/git config --get "branch.$BRANCH.merge" >/dev/null; then
+    /usr/bin/git pull
+fi
 /usr/local/bin/harbormaster run -d "$HARBORMASTER_HOST_DATA" -c /config/harbormaster.yml
