@@ -1,7 +1,8 @@
 # Harbormaster: a guide for LLM agents
 
-This is a single-page reference for an agent that sets up a Harbormaster deployment, or
-converts a Docker Compose app to run under Harbormaster. It is complete enough to work
+This is a single-page reference for an agent that installs Harbormaster on a server,
+sets up a Harbormaster deployment, or converts a Docker Compose app to run under
+Harbormaster. It is complete enough to work
 from on its own. Full documentation: https://harbormaster.readthedocs.io/
 
 
@@ -19,6 +20,132 @@ exits.
 Harbormaster does not provide ingress, a reverse proxy, TLS, or DNS. If the app needs to
 be reachable from outside, that is the operator's job. It also does not schedule across
 hosts; everything runs on the machine where it is invoked.
+
+
+## Installing Harbormaster
+
+Run Harbormaster in its Docker image, `stavros/harbormaster`, started with Compose. The
+host needs Docker with the Compose plugin, and git. Do the steps below yourself where
+you have the access; otherwise give the user the exact commands.
+
+The image expects two directories:
+
+- The **config directory**, mounted at `/config`. It is a git checkout of a private
+  repository that holds `harbormaster.yml`, any env files it names, and the
+  `compose.yaml` that runs Harbormaster. Before each run, the container does `git pull`
+  here.
+- The **working directory**, mounted at `/main`. Harbormaster keeps `repos/`, `data/`
+  and the rest here, see "The working directory".
+
+The container uses one SSH key, the file `ssh_private_key` in the config directory, for
+every git operation: pulling the config repository and cloning every app. Host key
+checking is off.
+
+1. On the user's own machine, create a private repository, for example
+   `someuser/harbormaster-config`, with these files, and push it:
+
+   `harbormaster.yml` - the configuration, see "The configuration file".
+
+   `compose.yaml`:
+
+   ```yaml
+   services:
+     harbormaster:
+       image: stavros/harbormaster
+       restart: unless-stopped
+       volumes:
+         - /var/run/docker.sock:/var/run/docker.sock
+         - .:/config
+         - ../main:/main
+   ```
+
+   `.gitignore`:
+
+   ```
+   ssh_private_key
+   .env
+   ```
+
+2. On the server, create the deploy key:
+
+   ```bash
+   sudo mkdir -p /srv/harbormaster/main
+   sudo chown "$USER" /srv/harbormaster
+   ssh-keygen -t ed25519 -N "" -C harbormaster -f /srv/harbormaster/ssh_private_key
+   cat /srv/harbormaster/ssh_private_key.pub
+   ```
+
+   Add the public key to the config repository as a **read-only** deploy key (GitHub:
+   Settings, Deploy keys; or `gh repo deploy-key add`).
+
+3. Clone the config repository with its **SSH URL**, using the new key, and move the key
+   into the checkout:
+
+   ```bash
+   GIT_SSH_COMMAND="ssh -i /srv/harbormaster/ssh_private_key -o StrictHostKeyChecking=accept-new" \
+       git clone git@github.com:someuser/harbormaster-config.git /srv/harbormaster/config \
+       && mv /srv/harbormaster/ssh_private_key /srv/harbormaster/config/
+   chmod 600 /srv/harbormaster/config/ssh_private_key
+   ```
+
+   Do not clone over HTTPS. The container pulls from `origin` and ignores a failed pull,
+   so with an HTTPS remote the config silently stops updating.
+
+4. Start it:
+
+   ```bash
+   cd /srv/harbormaster/config
+   docker compose up -d
+   docker compose logs -f
+   ```
+
+   It runs once at start, then every 10 minutes. To run it now:
+   `docker compose exec harbormaster run-harbormaster`. Each run pulls the config
+   repository first. A failed pull is only logged, and the run goes on with the old
+   config, so check the logs after the first push.
+
+From then on, the user changes the deployment by pushing to the config repository.
+
+Private app repositories:
+
+- Use the SSH URL in the app's `url` (`git@github.com:someuser/myapp.git`). An HTTPS
+  URL has no credentials in the container and fails. Public apps can use HTTPS.
+- The same key must be able to read every private repository. On GitHub, a deploy key
+  can be added to only one repository, so it covers the config repository plus public
+  apps. For more than one private GitHub repository, do not use deploy keys: add the
+  public key to the SSH keys of a dedicated machine user account that has read access
+  to all of those repositories. GitLab lets one deploy key be enabled on several
+  projects.
+
+Caveats:
+
+- `/main` must be a bind mount of a host directory, not a named volume.
+- The host path of the working directory must not also exist inside the container. Use
+  a path such as `/srv/harbormaster/main`, not `/main`, `/config` or `/root`.
+- Harbormaster does not update itself. When `compose.yaml` changes, wait until a run
+  has pulled the change into the config checkout, then run `docker compose up -d` there.
+  To move to a new release, run `docker compose pull && docker compose up -d`.
+
+Optional webhook: the `stavros/harbormaster:webhook` image is the same image plus a
+webhook server, so a push can trigger a run at once. Keep the service's volumes and
+restart policy, change the image, and add the port and the secret:
+
+```yaml
+    image: stavros/harbormaster:webhook
+    ports:
+      - 9000:9000
+    environment:
+      HARBORMASTER_WEBHOOK_SECRET: ${HARBORMASTER_WEBHOOK_SECRET}
+```
+
+and put `HARBORMASTER_WEBHOOK_SECRET=<a long random string>` in a `.env` file next to
+`compose.yaml` on the server (it is gitignored above). Without the secret, the webhook
+server does not start and only the timed runs happen. Point the forge's webhook at
+`http://<host>:9000/hooks/run` with the same value in its "Secret" field, or trigger a
+run by hand with a `POST` that sends the header `X-Harbormaster-Token: <secret>`. Run
+`docker compose up -d` to apply the change. The port speaks plain HTTP, and the
+`X-Harbormaster-Token` header can be replayed by anyone who sees it, so if the port
+must be reachable from the internet, put it behind an HTTPS reverse proxy.
 
 
 ## The working directory
@@ -282,6 +409,17 @@ and its thumbnails in `caches/myapp/cache-thumbnails`. Both are plain host direc
 
 
 ## Checklist before you finish
+
+When installing:
+
+- `ssh_private_key` is in the config checkout, has mode `600`, and is gitignored, not
+  committed.
+- The config repository was cloned with its SSH URL, and private apps use SSH URLs.
+- The key can read every private repository (one GitHub deploy key covers only one).
+- The working directory is a bind mount at a host path such as
+  `/srv/harbormaster/main`.
+
+When writing the configuration:
 
 - `manage_volumes: true` is set, and the Compose file uses plain named volumes.
 - `branch` is set if the repository does not use `master`.
